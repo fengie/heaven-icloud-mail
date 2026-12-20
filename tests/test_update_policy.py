@@ -1,8 +1,10 @@
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from textwrap import dedent
 
 import pytest
@@ -18,6 +20,24 @@ CONTROLLER_ERROR = "Source update controller mismatch."
 MISSING = object()
 
 
+@contextmanager
+def policy_workspace(parent):
+    # pytest may retain tmp_path across runs. Keep the synthetic Git history local to this test.
+    with TemporaryDirectory(dir=parent) as directory:
+        yield Path(directory)
+
+
+def test_policy_workspace_is_scoped_to_one_run(tmp_path):
+    sibling = tmp_path / "keep"
+    sibling.touch()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        with policy_workspace(tmp_path) as workspace:
+            (workspace / ".git").mkdir()
+            raise RuntimeError("interrupted")
+    assert not workspace.exists()
+    assert sibling.is_file()
+
+
 @pytest.mark.parametrize("shell_name", ["powershell", "pwsh"])
 def test_hosted_validator_requires_literal_json_scalars(tmp_path, shell_name):
     shell = shutil.which(shell_name)
@@ -26,6 +46,12 @@ def test_hosted_validator_requires_literal_json_scalars(tmp_path, shell_name):
             pytest.fail(f"{shell_name} is required for the Windows validator regression")
         pytest.skip(f"{shell_name} is unavailable on this platform")
 
+    with policy_workspace(tmp_path) as workspace:
+        check_hosted_validator(workspace, shell)
+    assert not workspace.exists()
+
+
+def check_hosted_validator(tmp_path, shell):
     workflow = (ROOT / WORKFLOW_PATH).read_text(encoding="utf-8")
     # Execute the actual enforcement step, including its source identity check,
     # using the checked-in validator rather than copying its predicates.
